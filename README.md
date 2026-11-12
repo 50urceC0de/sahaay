@@ -35,6 +35,8 @@ This repository already includes an empty `.env.local` file for you. Fill its tw
 
 To keep building without an SMS provider, leave `VITE_DEMO_AUTH=true` in `.env.local`. Any valid mobile number will then use the local demo code `123456`. Change it to `false` only after configuring an SMS provider in Supabase.
 
+When demo auth is on and Supabase values are configured, the app creates a real Supabase anonymous session after `123456` is entered. This keeps business details, targets, agent updates, and matches in the database while avoiding SMS costs. In Supabase Dashboard, enable **Authentication → Settings → Allow anonymous sign-ins**. An anonymous session stays on the same browser; clearing browser data or using a new device creates a new demo account.
+
 ## Create database tables by command
 
 The initial schema is a migration at `supabase/migrations/20261112000000_initial_schema.sql`. Run this once from the project folder:
