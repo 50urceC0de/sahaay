@@ -1,0 +1,25 @@
+{
+  "name": "sahaay-sales-agent",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "db:init": "supabase init",
+    "db:link": "supabase link",
+    "db:push": "supabase db push --remote",
+    "db:check": "supabase db push --dry-run --remote"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.119.0",
+    "@vitejs/plugin-react": "latest",
+    "react": "latest",
+    "react-dom": "latest",
+    "vite": "latest"
+  },
+  "devDependencies": {
+    "supabase": "latest"
+  }
+}
