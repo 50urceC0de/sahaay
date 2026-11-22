@@ -37,6 +37,8 @@ To keep building without an SMS provider, leave `VITE_DEMO_AUTH=true` in `.env.l
 
 When demo auth is on and Supabase values are configured, the app creates a real Supabase anonymous session after `123456` is entered. This keeps business details, targets, agent updates, and matches in the database while avoiding SMS costs. In Supabase Dashboard, enable **Authentication → Settings → Allow anonymous sign-ins**. An anonymous session stays on the same browser; clearing browser data or using a new device creates a new demo account.
 
+The latest migration also makes demo mode single-session-per-phone: logging in with the same number in another browser transfers the demo workspace to that browser and logs the older browser out within a few seconds. This is only for development; switch to real OTP before production.
+
 ## Create database tables by command
 
 The initial schema is a migration at `supabase/migrations/20261112000000_initial_schema.sql`. Run this once from the project folder:
@@ -50,6 +52,46 @@ npm run db:push
 ```
 
 `db:link` asks you to select or enter your Supabase project. `db:push` creates the tables, security policies, and trigger in the linked remote project. Use `npm run db:check` first if you only want to preview the database changes.
+
+## Enable the AI agent
+
+The chat agent runs in a Supabase Edge Function. This keeps the OpenAI key off the React website and out of users' browsers.
+
+1. In `supabase/functions/.env.example`, copy the two lines to a new ignored file called `supabase/functions/.env`, then add your key:
+
+   ```env
+   OPENAI_API_KEY=your_openai_api_key
+   OPENAI_MODEL=gpt-4.1-mini
+   ```
+
+2. Test the function locally (with Supabase running):
+
+   ```bash
+   npx supabase functions serve agent-chat --env-file supabase/functions/.env
+   ```
+
+3. Put the secret into the linked Supabase project and deploy the function:
+
+   ```bash
+   npx supabase secrets set --env-file supabase/functions/.env
+   npx supabase functions deploy agent-chat
+   ```
+
+Do **not** add the OpenAI key as `VITE_OPENAI_API_KEY` and do not put it in Vercel's frontend environment variables. A `VITE_` value is downloaded by every visitor. The agent has context only from the signed-in user's selected target and target list; it cannot change data or claim to contact or verify leads without user approval.
+
+## GitHub Actions CI/CD
+
+The workflow at `.github/workflows/ci-cd.yml` runs `npm ci` and `npm run build` for every pull request. It creates a Vercel preview for pull requests, and deploys production when a change reaches `main`.
+
+Before the first push, create a Vercel project and add these **GitHub repository secrets** in **Settings → Secrets and variables → Actions**:
+
+| Secret | Where to get it |
+| --- | --- |
+| `VERCEL_TOKEN` | Vercel Account Settings → Tokens |
+| `VERCEL_ORG_ID` | `.vercel/project.json` after running `npx vercel link` locally |
+| `VERCEL_PROJECT_ID` | `.vercel/project.json` after running `npx vercel link` locally |
+
+Keep `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_DEMO_AUTH`, and `VITE_SUPABASE_STORAGE_BUCKET` in **Vercel Project Settings → Environment Variables** for Preview and Production. Do not store Supabase service-role or Twilio secrets in GitHub or Vercel frontend variables.
 
 ## Lowest-cost launch path
 

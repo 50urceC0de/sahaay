@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { requestOtp, restoreUser, signOut, updateUserName, usingSupabaseAuth, verifyOtp } from './auth';
-import { loadMatches, loadUpdates, loadWorkspace, respondToMatch, saveWorkspace } from './data';
+import { isDemoSessionCurrent, requestOtp, restoreUser, signOut, updateUserName, usingSupabaseAuth, verifyOtp } from './auth';
+import { askAgent, createTarget, loadMatches, loadTargetMedia, loadUpdates, loadWorkspace, respondToMatch, saveWorkspace, uploadTargetMedia } from './data';
 import './styles.css';
 
 const languages = {
@@ -57,6 +57,17 @@ function App() {
   const [language, setLanguage] = useState(() => localStorage.getItem('sahaay-language') || 'en');
   useEffect(() => { restoreUser().then(setUser).catch(() => setUser(null)); }, []);
   useEffect(() => localStorage.setItem('sahaay-language', language), [language]);
+  useEffect(() => {
+    if (!user) return undefined;
+    const checkSession = async () => {
+      try {
+        if (!await isDemoSessionCurrent()) { await signOut(); setUser(null); }
+      } catch { /* The app still works if the session migration has not run yet. */ }
+    };
+    checkSession();
+    const timer = setInterval(checkSession, 8000);
+    return () => clearInterval(timer);
+  }, [user?.id]);
   if (user === undefined) return <div className="auth-loading"><div className="brand-mark"><Icon name="spark" size={24}/></div></div>;
   if (!user) return <AuthScreen language={language} setLanguage={setLanguage} onAuthenticated={setUser} />;
   return <Dashboard user={user} language={language} setLanguage={setLanguage} onUserUpdate={async fullName => setUser(await updateUserName(user, fullName))} onLogout={async () => { await signOut(); setUser(null); }} />;
@@ -64,11 +75,13 @@ function App() {
 
 function Dashboard({ user, language, setLanguage, onUserUpdate, onLogout }) {
   const [screen, setScreen] = useState('home');
+  const [agentMode, setAgentMode] = useState('edit');
   const [showSetup, setShowSetup] = useState(false);
   const [dealModal, setDealModal] = useState(null);
   const [deals, setDeals] = useState([]);
   const [business, setBusiness] = useState(null);
   const [updates, setUpdates] = useState([]);
+  const [media, setMedia] = useState([]);
   const [loadingWorkspace, setLoadingWorkspace] = useState(true);
   const [workspaceError, setWorkspaceError] = useState('');
   const [toast, setToast] = useState('');
@@ -86,8 +99,8 @@ function Dashboard({ user, language, setLanguage, onUserUpdate, onLogout }) {
       if (!activeRequest) return;
       setBusiness(workspace);
       if (workspace) {
-        const [databaseUpdates, databaseMatches] = await Promise.all([loadUpdates(workspace.id), loadMatches(workspace.id)]);
-        if (activeRequest) { setUpdates(databaseUpdates); setDeals(databaseMatches); }
+        const [databaseUpdates, databaseMatches, targetMedia] = await Promise.all([loadUpdates(workspace.id), loadMatches(workspace.id), loadTargetMedia(workspace.targetId)]);
+        if (activeRequest) { setUpdates(databaseUpdates); setDeals(databaseMatches); setMedia(targetMedia); }
       }
     }).catch(error => { if (activeRequest) setWorkspaceError(error.message || 'Could not load your business data.'); }).finally(() => { if (activeRequest) setLoadingWorkspace(false); });
     return () => { activeRequest = false; };
@@ -107,9 +120,32 @@ function Dashboard({ user, language, setLanguage, onUserUpdate, onLogout }) {
     const saved = await saveWorkspace(user.id, business, next);
     setBusiness(saved); setShowSetup(false); setWorkspaceError(''); setToast('Your agent has a clear target now.');
   }
+  async function updateCurrentTarget(patch) {
+    const saved = await saveWorkspace(user.id, business, { ...business, ...patch });
+    setBusiness(current => ({ ...current, ...saved, targets: (current.targets || []).map(target => target.targetId === saved.targetId ? { ...target, ...saved } : target) }));
+    setToast('Your agent is now working with the updated target.');
+  }
+  async function addAnotherTarget(next) {
+    const saved = await createTarget(business.id, next);
+    setBusiness(current => ({ ...current, ...saved, targets: [saved, ...(current.targets || [])] }));
+    setToast('Your new target is active. Your other targets are still active too.');
+  }
+  function selectTarget(target) {
+    setBusiness(current => ({ ...current, ...target }));
+    loadTargetMedia(target.targetId).then(setMedia).catch(error => setToast(error.message || 'Could not load photos and videos.'));
+  }
+  async function addMedia(file) {
+    const uploaded = await uploadTargetMedia(user.id, business.targetId, file);
+    setMedia(all => [uploaded, ...all]);
+    return uploaded;
+  }
+  function openNewTarget() {
+    setAgentMode('new');
+    setScreen('agent');
+  }
 
   if (loadingWorkspace) return <div className="auth-loading"><div className="brand-mark"><Icon name="spark" size={24}/></div></div>;
-  if (!business) return <RequiredSetup user={user} error={workspaceError} onSave={saveBusiness} />;
+  if (!business) return <RequiredSetup user={user} error={workspaceError} onSave={saveBusiness} onLogout={onLogout} />;
 
   return <div className="app-shell">
     <aside className="sidebar">
@@ -117,7 +153,7 @@ function Dashboard({ user, language, setLanguage, onUserUpdate, onLogout }) {
       <div className="agent-pill"><span className="live-dot"/> Your agent is working</div>
       <nav>
         <Nav icon="home" text={t(language,'home')} active={screen === 'home'} onClick={() => setScreen('home')} />
-        <Nav icon="spark" text={t(language,'agent')} active={screen === 'agent'} onClick={() => setScreen('agent')} />
+        <Nav icon="spark" text={t(language,'agent')} active={screen === 'agent'} onClick={() => { setAgentMode('edit'); setScreen('agent'); }} />
         <Nav icon="target" text={t(language,'target')} active={screen === 'target'} onClick={() => setScreen('target')} />
         <Nav icon="chat" text={t(language,'deals')} count={waiting || null} active={screen === 'deals'} onClick={() => setScreen('deals')} />
         <Nav icon="user" text={t(language,'business')} active={screen === 'business'} onClick={() => setScreen('business')} />
@@ -126,14 +162,14 @@ function Dashboard({ user, language, setLanguage, onUserUpdate, onLogout }) {
     </aside>
 
     <main className="content">
-      <header className="topbar"><button className="mobile-brand" onClick={() => setScreen('home')}><div className="brand-mark"><Icon name="spark" size={19}/></div>Sahaay</button><div className="top-actions"><LanguagePicker language={language} setLanguage={setLanguage}/><div className="notification-wrap"><button className="icon-button notification-button" aria-label="Notifications" aria-expanded={notificationsOpen} onClick={() => { setNotificationsOpen(open => !open); setNotificationsRead(true); }}><Icon name="bell" size={20}/>{!notificationsRead && updates.length > 0 && <i/>}</button>{notificationsOpen && <NotificationPanel language={language} updates={updates} onClose={() => setNotificationsOpen(false)} onView={() => { setScreen('deals'); setNotificationsOpen(false); }}/>}</div><button className="new-target" onClick={() => setShowSetup(true)}><Icon name="plus" size={18}/> {t(language,'newTarget')}</button></div></header>
-      {screen === 'home' && <Home user={user} business={business} deals={deals} updates={updates} active={active} waiting={waiting} setScreen={setScreen} onOpen={setDealModal} onSetup={() => setShowSetup(true)} />}
-      {screen === 'agent' && <AgentChat language={language} business={business} onUpdate={async patch => { const saved = await saveWorkspace(user.id, business, { ...business, ...patch }); setBusiness(saved); setToast('Your agent is now working with the new target.'); }} />}
-      {screen === 'target' && <Target business={business} onEdit={() => setShowSetup(true)} />}
+      <header className="topbar"><button className="mobile-brand" onClick={() => setScreen('home')}><div className="brand-mark"><Icon name="spark" size={19}/></div>Sahaay</button><div className="top-actions"><LanguagePicker language={language} setLanguage={setLanguage}/><div className="notification-wrap"><button className="icon-button notification-button" aria-label="Notifications" aria-expanded={notificationsOpen} onClick={() => { setNotificationsOpen(open => !open); setNotificationsRead(true); }}><Icon name="bell" size={20}/>{!notificationsRead && updates.length > 0 && <i/>}</button>{notificationsOpen && <NotificationPanel language={language} updates={updates} onClose={() => setNotificationsOpen(false)} onView={() => { setScreen('deals'); setNotificationsOpen(false); }}/>}</div><button className="new-target" onClick={openNewTarget}><Icon name="plus" size={18}/> {t(language,'newTarget')}</button></div></header>
+      {screen === 'home' && <Home user={user} business={business} deals={deals} updates={updates} active={active} waiting={waiting} setScreen={setScreen} onOpen={setDealModal} onSetup={openNewTarget} />}
+      {screen === 'agent' && <AgentChat key={agentMode} mode={agentMode} language={language} business={business} media={media} onUpload={addMedia} onUpdate={updateCurrentTarget} onCreate={addAnotherTarget} />}
+      {screen === 'target' && <Target business={business} media={media} onEdit={() => { setAgentMode('edit'); setScreen('agent'); }} onNew={openNewTarget} onSelect={selectTarget} />}
       {screen === 'deals' && <Deals deals={deals} onOpen={setDealModal} />}
-      {screen === 'business' && <Business business={business} onEdit={() => setShowSetup(true)} />}
+      {screen === 'business' && <Business business={business} onEdit={() => { setAgentMode('edit'); setScreen('agent'); }} />}
     </main>
-    <MobileNav language={language} screen={screen} setScreen={setScreen} count={waiting}/>
+    <MobileNav language={language} screen={screen} setScreen={setScreen} count={waiting} onAgent={() => setAgentMode('edit')}/>
     {showSetup && <Setup current={business} onSave={saveBusiness} onClose={() => setShowSetup(false)} />}
     {editProfile && <ProfileEdit user={user} business={business} onClose={() => setEditProfile(false)} onSave={async ({ fullName, businessName }) => { await onUserUpdate(fullName); const saved = await saveWorkspace(user.id, business, { ...business, name: businessName }); setBusiness(saved); setEditProfile(false); setToast('Your profile has been updated.'); }} />}
     {dealModal && <DealModal deal={dealModal} onClose={() => setDealModal(null)} onDecide={decide}/>} 
@@ -159,48 +195,104 @@ const Stat = ({value, label, icon, warm}) => <div className={'stat ' + (warm ? '
 function MatchCard({deal, onOpen}) { const label = deal.status === 'waiting' ? 'Your decision needed' : deal.status === 'approved' ? 'Both agents connected' : 'Agent is checking'; return <article className="match-card"><div className="match-top"><div className="company-icon">{deal.icon}</div><span className={'status ' + deal.status}>{deal.status === 'waiting' && <i/>}{label}</span></div><h3>{deal.company}</h3><p>{deal.person} · {deal.role}</p><div className="fit"><span>Good fit</span><b>{deal.fit}%</b><div><i style={{width: deal.fit + '%'}}/></div></div><button onClick={onOpen}>{deal.status === 'waiting' ? 'See if this feels right' : 'See details'}<Icon name="chevron" size={17}/></button></article> }
 function Activity({time, text, done}) { return <div className="activity-row"><time>{time}</time><span className={'activity-dot ' + (done ? 'done' : '')}>{done && <Icon name="check" size={11}/>}</span><p>{text}</p></div> }
 
-function Target({business, onEdit}) { return <div className="page secondary-page"><div className="title-row"><div><span className="eyebrow">MY CURRENT TARGET</span><h1>Here’s what I’m looking for</h1><p>Your agent uses this to find, check and introduce the right people.</p></div><button className="secondary-button" onClick={onEdit}>Edit target</button></div><div className="target-card"><span className="target-illustration"><Icon name="target" size={35}/></span><div><small>I want to sell</small><h2>{business.product}</h2></div><div><small>To</small><h2>{business.target}</h2></div><div><small>Ideal first order</small><h2>{business.volume}</h2></div></div><div className="simple-steps"><h2>How your agent works</h2><p>You don’t need to learn sales. Just approve people you like.</p><div><Step n="1" title="Looks for good people" copy="It searches for businesses matching your target."/><Step n="2" title="Checks they are genuine" copy="It verifies the business before showing you."/><Step n="3" title="Asks both sides" copy="Contact details stay private until both say yes."/></div></div></div> }
+function Target({business, media, onEdit, onNew, onSelect}) { const targets = business.targets || [business]; return <div className="page secondary-page"><div className="title-row"><div><span className="eyebrow">MY TARGETS</span><h1>What my agents are working on</h1><p>Every target is separate. Adding one will never overwrite another.</p></div><button className="secondary-button" onClick={onNew}><Icon name="plus" size={16}/> Add target</button></div><div className="target-card"><span className="target-illustration"><Icon name="target" size={35}/></span><div><small>Current request</small><h2>{business.product}</h2></div><div><small>Looking in</small><h2>{business.target}</h2></div><div><small>Extra detail</small><h2>{business.volume || 'Not decided yet'}</h2></div><button className="secondary-button" onClick={onEdit}>Edit</button></div><section className="target-media"><div className="section-head"><div><h2>Photos and video</h2><p>{media.length ? `${media.length} file${media.length === 1 ? '' : 's'} shared privately` : 'Clear photos help your agent understand and verify the item.'}</p></div><button className="secondary-button" onClick={onEdit}>Add media</button></div>{media.length ? <div className="media-grid">{media.map(item => item.media_type === 'video' ? <video key={item.id} src={item.url} controls preload="metadata"/> : <img key={item.id} src={item.url} alt={item.file_name}/>)}</div> : <button className="empty-media" onClick={onEdit}><Icon name="attach" size={19}/><span><b>Add clear photos or a short video</b><small>Open your agent to share files privately.</small></span></button>}</section><section className="targets-list"><div className="section-head"><div><h2>All my targets</h2><p>{targets.length} active target{targets.length === 1 ? '' : 's'}</p></div></div>{targets.map(target => <button className={'target-list-row ' + (target.targetId === business.targetId ? 'selected' : '')} key={target.targetId} onClick={() => onSelect(target)}><span><Icon name="target" size={17}/></span><div><b>{target.product}</b><small>{target.target}</small></div>{target.targetId === business.targetId && <em>Viewing</em>}<Icon name="chevron" size={16}/></button>)}</section><div className="simple-steps"><h2>How your agent works</h2><p>You don’t need to learn sales. Just approve people you like.</p><div><Step n="1" title="Looks for good people" copy="It searches for businesses matching your target."/><Step n="2" title="Checks they are genuine" copy="It verifies the business before showing you."/><Step n="3" title="Asks both sides" copy="Contact details stay private until both say yes."/></div></div></div> }
 const Step = ({n,title,copy}) => <article><b>{n}</b><h3>{title}</h3><p>{copy}</p></article>;
 function Deals({deals, onOpen}) { return <div className="page secondary-page"><div className="title-row"><div><span className="eyebrow">PRIVATE INTRODUCTIONS</span><h1>Your deal suggestions</h1><p>Only a mutual yes opens a conversation.</p></div></div><div className="deal-list">{deals.length ? deals.map(d => <article className="deal-row" key={d.id}><div className="company-icon">{d.icon}</div><div className="deal-info"><h3>{d.company}</h3><p>{d.person} · {d.city} · {d.time}</p></div><div className="deal-fit"><b>{d.fit}%</b><small>good fit</small></div><span className={'status ' + d.status}>{d.status === 'passed' ? 'Passed' : d.status === 'approved' ? 'Connected' : d.status === 'reviewing' ? 'Checking' : 'Needs you'}</span><button className="row-button" onClick={() => onOpen(d)}>{d.status === 'waiting' ? 'Decide' : 'View'}</button></article>) : <div className="empty-card"><Icon name="chat" size={22}/><b>No deal suggestions yet</b><span>Verified introductions will appear here.</span></div>}</div></div> }
 function Business({business, onEdit}) { return <div className="page secondary-page"><div className="title-row"><div><span className="eyebrow">MY BUSINESS</span><h1>{business.name}</h1><p>This is the short story your agent uses when it introduces you.</p></div><button className="secondary-button" onClick={onEdit}>Edit details</button></div><div className="business-card"><div className="big-avatar">{business.name.slice(0,2).toUpperCase()}</div><div><h2>{business.name}</h2><p>{business.product}</p><span>Profile checked by you</span></div></div><div className="tip"><Icon name="spark" size={22}/><div><h3>Keep it simple</h3><p>A clear product and buyer type helps your agent find better people, faster.</p></div></div></div> }
 function LanguagePicker({ language, setLanguage }) { return <label className="language-picker"><span>अ</span><select aria-label="Choose language" value={language} onChange={event => setLanguage(event.target.value)}>{Object.entries(languages).map(([code, name]) => <option value={code} key={code}>{name}</option>)}</select></label> }
-function MobileNav({language,screen,setScreen,count}) { return <nav className="mobile-nav"><Nav icon="home" text={t(language,'home')} active={screen==='home'} onClick={() => setScreen('home')}/><Nav icon="spark" text={t(language,'agent')} active={screen==='agent'} onClick={() => setScreen('agent')}/><Nav icon="chat" text={t(language,'deals')} count={count||null} active={screen==='deals'} onClick={() => setScreen('deals')}/><Nav icon="user" text={t(language,'business')} active={screen==='business'} onClick={() => setScreen('business')}/></nav> }
-function AgentChat({ language, business, onUpdate }) {
-  const [messages, setMessages] = useState([{ id: 1, from: 'agent', text: agentMessage(language, 'welcome', business) }]);
+function MobileNav({language,screen,setScreen,count,onAgent}) { return <nav className="mobile-nav"><Nav icon="home" text={t(language,'home')} active={screen==='home'} onClick={() => setScreen('home')}/><Nav icon="spark" text={t(language,'agent')} active={screen==='agent'} onClick={() => { onAgent(); setScreen('agent'); }}/><Nav icon="target" text={t(language,'target')} active={screen==='target'} onClick={() => setScreen('target')}/><Nav icon="chat" text={t(language,'deals')} count={count||null} active={screen==='deals'} onClick={() => setScreen('deals')}/><Nav icon="user" text={t(language,'business')} active={screen==='business'} onClick={() => setScreen('business')}/></nav> }
+function AgentChat({ mode = 'edit', language, business, media = [], onUpload, onUpdate, onCreate }) {
+  const [newTargetFlow, setNewTargetFlow] = useState(mode === 'new');
+  const [messages, setMessages] = useState([{ id: 1, from: 'agent', text: mode === 'new' ? 'What would you like me to find? Tell me naturally — for example, “I need a used car”, “I want buyers for my snacks”, or “Find a flat to rent”.' : agentMessage(language, 'welcome', business) }]);
   const [input, setInput] = useState('');
   const [draft, setDraft] = useState(null);
+  const [newNeed, setNewNeed] = useState('');
+  const [changeChoice, setChangeChoice] = useState(null);
+  const [editingField, setEditingField] = useState(null);
+  const [thinking, setThinking] = useState(false);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [showMediaRequest, setShowMediaRequest] = useState(() => media.length === 0 && mode !== 'new');
   const [listening, setListening] = useState(false);
   const fileInput = useRef(null);
   const recognition = useRef(null);
   function addAgent(text) { setMessages(all => [...all, { id: `${Date.now()}-${Math.random()}`, from: 'agent', text }]); }
   function startEdit(field) {
-    setDraft({ ...business, focus: field });
+    setDraft(null);
+    setEditingField(field);
     addAgent(field === 'product' ? 'Tell me what you want to sell now. I will update your target after you review it.' : field === 'target' ? 'Tell me which buyer you want now. I will show you the change before I use it.' : 'Sure. Update the details below and I will adjust my search.');
   }
-  function send(event) {
+  function askChangeChoice(field) {
+    setDraft(null);
+    setEditingField(null);
+    setChangeChoice(field);
+    addAgent('Is this a change to your current target, or do you want me to start a completely new target?');
+  }
+  function startFreshTarget() {
+    setChangeChoice(null);
+    setDraft(null);
+    setEditingField(null);
+    setNewNeed('');
+    setNewTargetFlow(true);
+    setMessages([{ id: `${Date.now()}-${Math.random()}`, from: 'agent', text: 'Great. Your current target will stay safe until you approve the new one. What would you like me to find?' }]);
+  }
+  async function getAgentReply(text) {
+    setThinking(true);
+    try {
+      const reply = await askAgent({
+        message: text,
+        business,
+        targets: business.targets || [],
+        history: [...messages.slice(-7), { from: 'user', text }],
+      });
+      addAgent(reply);
+    } catch (error) {
+      addAgent(error.message || 'I could not reply right now. Please try again in a moment.');
+    } finally {
+      setThinking(false);
+    }
+  }
+  async function send(event) {
     event.preventDefault();
     const text = input.trim();
     if (!text) return;
     setMessages(all => [...all, { id: `${Date.now()}-${Math.random()}`, from: 'user', text }]);
     setInput('');
+    if (newTargetFlow && !newNeed) {
+      setNewNeed(text);
+      addAgent('Got it. Where should I look? You can give a city, area, or say “anywhere in India”.');
+      return;
+    }
+    if (newTargetFlow) {
+      setDraft({ name: business.name, product: newNeed, target: text, volume: 'Not decided yet', focus: 'target' });
+      addAgent('I have made a simple summary. Please check it before I replace your current target.');
+      return;
+    }
+    if (editingField) {
+      const next = editingField === 'product' ? { product: text } : { target: text };
+      setDraft({ ...business, ...next, focus: editingField });
+      setEditingField(null);
+      addAgent('I have prepared the change. Please check the summary below before saving it.');
+      return;
+    }
     const lower = text.toLowerCase();
-    if (lower.includes('pause') || lower.includes('stop looking')) {
-      addAgent('Okay. I will pause new introductions. Your existing private deals will stay safe.');
-    } else if (lower.includes('status') || lower.includes('what did you') || lower.includes('update')) {
-      addAgent('Today I checked 24 possible buyers, found 3 good fits, and am verifying one more. You only need to decide when I show a match.');
-    } else if (lower.includes('sell') || lower.includes('product') || lower.includes('buyer') || lower.includes('target') || lower.includes('change') || lower.includes('new')) {
-      const suggested = understandChange(text, business);
-      setDraft({ ...business, ...suggested, focus: suggested.product ? 'product' : 'target' });
-      addAgent('I understood that you may want to change your target. Please check the details below, then press “Use this target” if they are right.');
+    if (lower.includes('sell') || lower.includes('product') || lower.includes('buyer') || lower.includes('target') || lower.includes('change') || lower.includes('new')) {
+      askChangeChoice(lower.includes('product') || lower.includes('sell') || lower.includes('new') ? 'product' : 'target');
     } else {
-      addAgent('I can help with that. You can say things like “find grocery stores in Delhi”, “I want to sell mango pickle”, or “what is my status?”');
+      await getAgentReply(text);
     }
   }
-  function applyDraft() {
+  async function applyDraft() {
     const { name, product, target, volume } = draft;
-    onUpdate({ name, product, target, volume });
+    try {
+      if (newTargetFlow) await onCreate({ name, product, target, volume });
+      else await onUpdate({ name, product, target, volume });
+    } catch (error) {
+      addAgent(error.message || 'I could not save that target. Please try again.');
+      return;
+    }
     setDraft(null);
-    addAgent(`Done. I will now look for ${target.toLowerCase()} for ${product.toLowerCase()}. I will only bring you people who look genuine.`);
+    addAgent(newTargetFlow ? `Done. I created a separate target for ${product.toLowerCase()} in ${target}. Your other targets are still running.` : `Done. I will now look for ${target.toLowerCase()} for ${product.toLowerCase()}. I will only bring you people who look genuine.`);
+    setShowMediaRequest(true);
   }
   function toggleVoice() {
     if (listening) { recognition.current?.stop(); return; }
@@ -215,14 +307,27 @@ function AgentChat({ language, business, onUpdate }) {
     speech.onresult = event => setInput(current => `${current}${current ? ' ' : ''}${event.results[0][0].transcript}`);
     speech.start();
   }
-  function addFile(event) {
+  async function addFile(event) {
     const file = event.target.files?.[0];
     if (!file) return;
-    setMessages(all => [...all, { id: `${Date.now()}-${Math.random()}`, from: 'user', text: `Shared a file: ${file.name}`, file: true }]);
-    addAgent(`Thanks, I can see “${file.name}”. File storage and document reading will turn on when your Supabase Storage is connected. For now, tell me in one sentence what you want me to change.`);
     event.target.value = '';
+    if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) {
+      addAgent('Please share a photo or a short video. Documents are not needed for this step.');
+      return;
+    }
+    setMessages(all => [...all, { id: `${Date.now()}-${Math.random()}`, from: 'user', text: `Shared a file: ${file.name}`, file: true }]);
+    setUploadingMedia(true);
+    try {
+      await onUpload(file);
+      setShowMediaRequest(false);
+      addAgent(`Thanks, I saved “${file.name}” privately with this target. You can add more photos or a short video whenever you want.`);
+    } catch (error) {
+      addAgent(error.message || 'I could not save that file. Please try again.');
+    } finally {
+      setUploadingMedia(false);
+    }
   }
-  return <div className="page agent-page"><div className="agent-title"><div><span className="eyebrow"><span className="live-dot"/> ONLY YOU CAN SEE THIS CHAT</span><h1>{t(language,'talk')}</h1><p>{t(language,'talkSub')}</p></div><div className="private-chip"><Icon name="user" size={15}/> {t(language,'private')}</div></div><section className="chat-shell"><header><div className="agent-mini"><div className="agent-mini-icon"><Icon name="spark" size={19}/></div><span><b>Sahaay Agent</b><small><i/> Working for {business.name}</small></span></div><span className="chat-status">{t(language,'online')}</span></header><div className="chat-history">{messages.map(message => <div key={message.id} className={'bubble-row ' + message.from}><div className={'bubble ' + (message.file ? 'file-bubble' : '')}>{message.file && <Icon name="attach" size={15}/>} {message.text}</div></div>)}{draft && <div className="target-editor"><div className="editor-heading"><span><Icon name="spark" size={17}/></span><div><b>{t(language,'check')}</b><small>{t(language,'control')}</small></div></div><label>{t(language,'sell')}<input value={draft.product} autoFocus={draft.focus === 'product'} onChange={e => setDraft({ ...draft, product: e.target.value })}/></label><label>{t(language,'find')}<input value={draft.target} autoFocus={draft.focus === 'target'} onChange={e => setDraft({ ...draft, target: e.target.value })}/></label><label>{t(language,'order')}<input value={draft.volume} onChange={e => setDraft({ ...draft, volume: e.target.value })}/></label><div className="editor-actions"><button onClick={() => setDraft(null)}>{t(language,'keep')}</button><button onClick={applyDraft}><Icon name="check" size={16}/> {t(language,'use')}</button></div></div>}</div><div className="chat-suggestions"><button onClick={() => startEdit('target')}>{t(language,'buyer')}</button><button onClick={() => startEdit('product')}>{t(language,'product')}</button><button onClick={() => { setInput('What is my status?'); }}>{t(language,'status')}</button></div><form className="chat-compose" onSubmit={send}><input ref={fileInput} className="file-picker" type="file" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx" onChange={addFile}/><button className="compose-tool" type="button" aria-label={t(language,'upload')} title={t(language,'upload')} onClick={() => fileInput.current?.click()}><Icon name="attach" size={19}/></button><input value={input} onChange={e => setInput(e.target.value)} placeholder={listening ? t(language,'listening') : t(language,'write')}/><button className={'compose-tool microphone ' + (listening ? 'listening' : '')} type="button" aria-label={t(language,'speak')} title={t(language,'speak')} onClick={toggleVoice}><Icon name="mic" size={18}/></button><button className="send-button" aria-label="Send message"><Icon name="chevron" size={20}/></button></form></section></div>;
+  return <div className="page agent-page"><div className="agent-title"><div><span className="eyebrow"><span className="live-dot"/> ONLY YOU CAN SEE THIS CHAT</span><h1>{newTargetFlow ? 'Start a new target' : t(language,'talk')}</h1><p>{newTargetFlow ? 'Your current target stays unchanged until you approve the new one.' : t(language,'talkSub')}</p></div><div className="private-chip"><Icon name="user" size={15}/> {t(language,'private')}</div></div><section className="chat-shell"><header><div className="agent-mini"><div className="agent-mini-icon"><Icon name="spark" size={19}/></div><span><b>Sahaay Agent</b><small><i/> Working for {business.name}</small></span></div><span className="chat-status">{t(language,'online')}</span></header><div className="chat-history">{messages.map(message => <div key={message.id} className={'bubble-row ' + message.from}><div className={'bubble ' + (message.file ? 'file-bubble' : '')}>{message.file && <Icon name="attach" size={15}/>} {message.text}</div></div>)}{thinking && <div className="bubble-row agent"><div className="bubble agent-thinking">Your agent is thinking…</div></div>}{changeChoice && <div className="target-choice"><b>What would you like to do?</b><p>Your current target will not change unless you approve it.</p><div><button onClick={() => { setChangeChoice(null); startEdit(changeChoice); }}>Modify current target</button><button onClick={startFreshTarget}>Create a new target</button></div></div>}{draft && <div className="target-editor"><div className="editor-heading"><span><Icon name="spark" size={17}/></span><div><b>{newTargetFlow ? 'Check your new target' : t(language,'check')}</b><small>{newTargetFlow ? 'Your old target will stay until you use this one.' : t(language,'control')}</small></div></div><label>{newTargetFlow ? 'What do you need?' : t(language,'sell')}<input value={draft.product} autoFocus={draft.focus === 'product'} onChange={e => setDraft({ ...draft, product: e.target.value })}/></label><label>{newTargetFlow ? 'Where should I look?' : t(language,'find')}<input value={draft.target} autoFocus={draft.focus === 'target'} onChange={e => setDraft({ ...draft, target: e.target.value })}/></label><label>{newTargetFlow ? 'Extra detail (optional)' : t(language,'order')}<input value={draft.volume} onChange={e => setDraft({ ...draft, volume: e.target.value })}/></label><div className="editor-actions"><button onClick={() => setDraft(null)}>{t(language,'keep')}</button><button onClick={applyDraft}><Icon name="check" size={16}/> {t(language,'use')}</button></div></div>}</div>{!newTargetFlow && <div className="chat-suggestions"><button onClick={() => askChangeChoice('target')}>{t(language,'buyer')}</button><button onClick={() => askChangeChoice('product')}>{t(language,'product')}</button><button onClick={() => { setInput('What is my status?'); }}>{t(language,'status')}</button></div>}<form className="chat-compose" onSubmit={send}><input ref={fileInput} className="file-picker" type="file" accept="image/*,video/mp4,video/webm,video/quicktime" onChange={addFile}/><button className="compose-tool" type="button" aria-label={t(language,'upload')} title={t(language,'upload')} onClick={() => fileInput.current?.click()} disabled={uploadingMedia}><Icon name="attach" size={19}/></button><input value={input} onChange={e => setInput(e.target.value)} placeholder={newTargetFlow && !newNeed ? 'Example: I need buyers for handmade snacks' : newTargetFlow ? 'Example: Pune, Kothrud, or anywhere in India' : listening ? t(language,'listening') : t(language,'write')}/><button className={'compose-tool microphone ' + (listening ? 'listening' : '')} type="button" aria-label={t(language,'speak')} title={t(language,'speak')} onClick={toggleVoice}><Icon name="mic" size={18}/></button><button className="send-button" aria-label="Send message" disabled={thinking}><Icon name="chevron" size={20}/></button></form></section></div>;
 }
 function understandChange(text, business) {
   const suggested = {};
@@ -254,17 +359,31 @@ function AuthScreen({ language, setLanguage, onAuthenticated }) {
   }
   return <main className="auth-page"><div className="auth-top"><div className="brand"><div className="brand-mark"><Icon name="spark" size={22}/></div><span>Sahaay</span></div><LanguagePicker language={language} setLanguage={setLanguage}/></div><section className="auth-card">{step === 'phone' ? <form onSubmit={sendCode}><span className="eyebrow">WELCOME</span><h1>{t(language,'welcome')}</h1><p>{t(language,'login')}</p><label className="phone-label">{t(language,'number')}<div className="phone-input"><span>+91</span><input autoFocus inputMode="numeric" autoComplete="tel-national" maxLength="10" placeholder="10-digit mobile number" value={phone} onChange={e => setPhone(e.target.value.replace(/\D/g,''))}/></div></label>{error && <p className="form-error">{error}</p>}<button className="primary-button auth-button" disabled={busy}>{busy ? 'Sending…' : t(language,'send')} <Icon name="chevron" size={17}/></button>{!usingSupabaseAuth && <p className="demo-notice"><Icon name="spark" size={15}/> Demo mode: no SMS is sent. Use <b>123456</b> on the next screen.</p>}</form> : <form onSubmit={checkCode}><button className="back-button" type="button" onClick={() => setStep('phone')}>‹ Change number</button><span className="eyebrow">ONE MORE STEP</span><h1>Enter the code</h1><p>We sent a 6-digit code to <b>{verifiedPhone}</b>.</p><label className="phone-label">6-digit code<input className="code-input" autoFocus inputMode="numeric" autoComplete="one-time-code" maxLength="6" placeholder="• • • • • •" value={code} onChange={e => setCode(e.target.value.replace(/\D/g,''))}/></label>{error && <p className="form-error">{error}</p>}<button className="primary-button auth-button" disabled={busy}>{busy ? 'Checking…' : 'Continue to my agent'} <Icon name="check" size={17}/></button>{demo && <p className="demo-notice"><Icon name="spark" size={15}/> Demo code: <b>123456</b></p>}</form>}<div className="auth-safety"><Icon name="check" size={17}/><span>Your number is private. We never show it to a buyer without your approval.</span></div></section><div className="auth-orbit"><div className="agent-orb"><Icon name="spark" size={39}/></div></div></main>;
 }
-function RequiredSetup({ user, error, onSave }) {
-  const [form, setForm] = useState({ name: '', product: '', target: '', volume: '' });
+function RequiredSetup({ user, error, onSave, onLogout }) {
+  const [step, setStep] = useState('need');
+  const [need, setNeed] = useState('');
+  const [location, setLocation] = useState('');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState(error);
-  const set = key => event => setForm({ ...form, [key]: event.target.value });
   async function submit(event) {
-    event.preventDefault(); setFormError(''); setSaving(true);
-    try { await onSave(form); }
-    catch (saveError) { setFormError(saveError.message || 'Could not save your details. Please try again.'); setSaving(false); }
+    event.preventDefault();
+    if (step === 'need') {
+      if (!need.trim()) return;
+      setStep('location');
+      return;
+    }
+    if (!location.trim()) return;
+    setFormError(''); setSaving(true);
+    try {
+      await onSave({
+        name: user.fullName || user.phone || 'My profile',
+        product: need.trim(),
+        target: location.trim(),
+        volume: 'Not decided yet',
+      });
+    } catch (saveError) { setFormError(saveError.message || 'Could not save your target. Please try again.'); setSaving(false); }
   }
-  return <main className="required-setup"><div className="brand"><div className="brand-mark"><Icon name="spark" size={22}/></div><span>Sahaay</span></div><form className="setup-modal required-form" onSubmit={submit}><span className="eyebrow">ONE SHORT SETUP</span><h2>Tell your agent who to find</h2><p>We need these details before your agent can start. They are saved to your private account.</p><label>Your business name<input value={form.name} onChange={set('name')} required placeholder="Example: Asha Foods"/></label><label>What do you sell?<input value={form.product} onChange={set('product')} required placeholder="Example: Handmade snacks"/></label><label>Who do you want to reach?<input value={form.target} onChange={set('target')} required placeholder="Example: Grocery shops in Pune"/></label><label>Good first order size<input value={form.volume} onChange={set('volume')} required placeholder="Example: 200 packs"/></label>{formError && <p className="form-error">{formError}</p>}<button className="primary-button" disabled={saving}>{saving ? 'Saving…' : 'Save and start my agent'} <Icon name="spark" size={18}/></button><small className="setup-phone">Account: {user.phone || 'Demo account'}</small></form></main>;
+  return <main className="required-setup"><div className="brand"><div className="brand-mark"><Icon name="spark" size={22}/></div><span>Sahaay</span></div><section className="intake-card"><header><div className="agent-mini"><div className="agent-mini-icon"><Icon name="spark" size={19}/></div><span><b>Your deal agent</b><small><i/> Ready to help</small></span></div><span className="chat-status">Private</span></header><div className="intake-chat"><div className="bubble-row"><div className="bubble">Hi! Tell me what you need. I work like a personal broker — I will look for genuine people and only bring you good matches.</div></div>{need && <div className="bubble-row user"><div className="bubble">{need}</div></div>}{step === 'location' && <div className="bubble-row"><div className="bubble">Got it. Where should I look first? A city, area, or “anywhere in India” is enough.</div></div>}{location && <div className="bubble-row user"><div className="bubble">{location}</div></div>}{step === 'location' && <div className="intake-note"><Icon name="spark" size={16}/><span>I can ask about budget, quantity, photos, and timing later. Let’s start simply.</span></div>}</div>{step === 'need' && <div className="intake-chips"><button type="button" onClick={() => setNeed('I want to sell ')}>I want to sell</button><button type="button" onClick={() => setNeed('I need to buy ')}>I need to buy</button><button type="button" onClick={() => setNeed('I need a property or vehicle in ')}>Property / vehicle</button></div>}<form className="intake-compose" onSubmit={submit}><input autoFocus value={step === 'need' ? need : location} onChange={event => step === 'need' ? setNeed(event.target.value) : setLocation(event.target.value)} placeholder={step === 'need' ? 'Example: I need buyers for my handmade snacks' : 'Example: Pune, Maharashtra'} /><button disabled={saving} aria-label="Continue"><Icon name={saving ? 'spark' : 'chevron'} size={20}/></button></form>{formError && <p className="form-error intake-error">{formError}</p>}<button className="setup-logout" type="button" onClick={onLogout}>Log out and use another number</button><small className="setup-phone">Account: {user.phone || 'Demo account'}</small></section></main>;
 }
 function Setup({current,onSave,onClose}) { const [form,setForm] = useState(current); const set = k => e => setForm({...form,[k]:e.target.value}); return <div className="modal-backdrop"><form className="setup-modal" onSubmit={e => {e.preventDefault();onSave(form)}}><button type="button" className="close" onClick={onClose}><Icon name="close"/></button><span className="eyebrow">TELL YOUR AGENT</span><h2>Who should I find for you?</h2><p>Write in your own words. We’ll keep it simple.</p><label>Your business name<input value={form.name} onChange={set('name')} required/></label><label>What do you sell?<input value={form.product} onChange={set('product')} required/></label><label>Who do you want to reach?<input value={form.target} onChange={set('target')} required/></label><label>Good first order size<input value={form.volume} onChange={set('volume')} required/></label><button className="primary-button">Save & start looking <Icon name="spark" size={18}/></button></form></div> }
 function ProfileEdit({ user, business, onClose, onSave }) {
