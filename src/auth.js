@@ -67,6 +67,8 @@ export async function verifyOtp(phone, token) {
       if (/duplicate key|unique/i.test(profileError.message)) throw new Error('This demo number is already used in another browser. Return to the browser where you created it.');
       throw profileError;
     }
+    const { error: claimError } = await supabase.rpc('claim_demo_session', { p_phone: phone });
+    if (claimError) throw claimError;
     return toUser(updated.user);
   }
   const { data, error } = await supabase.auth.verifyOtp({ phone, token, type: 'sms' });
@@ -92,8 +94,23 @@ export async function updateUserName(currentUser, fullName) {
 
 export async function signOut() {
   if (usingLocalDemo) { localStorage.removeItem(DEMO_USER_KEY); return; }
+  if (usingDemoDatabase) {
+    const { data } = await supabase.auth.getSession();
+    const phone = data.session?.user?.user_metadata?.phone;
+    if (phone) await supabase.rpc('release_demo_session', { p_phone: phone });
+  }
   const { error } = await supabase.auth.signOut();
   if (error) throw error;
+}
+
+export async function isDemoSessionCurrent() {
+  if (!usingDemoDatabase) return true;
+  const { data } = await supabase.auth.getSession();
+  const phone = data.session?.user?.user_metadata?.phone;
+  if (!phone) return false;
+  const { data: current, error } = await supabase.rpc('is_current_demo_session', { p_phone: phone });
+  if (error) throw error;
+  return current === true;
 }
 
 function toUser(user) {

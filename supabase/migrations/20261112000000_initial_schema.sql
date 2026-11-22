@@ -5,7 +5,7 @@ create type public.match_status as enum ('reviewing', 'waiting', 'approved', 'pa
 create table public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   full_name text,
-  phone text unique,
+  phone text,
   created_at timestamptz not null default now()
 );
 
