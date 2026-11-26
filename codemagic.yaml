@@ -13,6 +13,7 @@ workflows:
         script: npx cap sync android
       - name: Build installable Android APK
         script: |
+          chmod +x android/gradlew
           cd android
           ./gradlew assembleDebug
     artifacts:
