@@ -24,7 +24,7 @@
     "vite": "latest"
   },
   "devDependencies": {
-    "@capacitor/cli": "^8.6.2",
+    "@capacitor/cli": "^8.7.2",
     "supabase": "latest"
   }
 }
